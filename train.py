@@ -1,8 +1,8 @@
-"""Train the sequence labeling head on frozen BERT features, then evaluate it.
+"""Fine-tune BERT on the annotated texts, then evaluate it.
 
-    python train.py                   # writes model/head.safetensors and model/metrics.json
+    python train.py                   # writes the model and metrics.json to model/
 
-BERT is frozen, so its output for each tweet is computed once and reused in every epoch.
+A GPU is used when there is one. On a 4-core CPU this takes about 15 minutes.
 """
 import argparse
 import json
@@ -10,100 +10,139 @@ from pathlib import Path
 
 import torch
 from sklearn.metrics import classification_report
-from torch import nn
+from torch.nn.utils import clip_grad_norm_
+from transformers import get_linear_schedule_with_warmup
 
 from ner.data import ENTITY_TYPES, LABELS, SEED, iob_labels, load_annotations, split_annotations
-from ner.model import encode, load_bert, new_head, save_head
-from ner.predict import first_tag, group_words, majority_vote
+from ner.model import load_base, predict_labels, save_trained, tokenize
+from ner.predict import first_tag, group_words, majority_vote, merge_entities
 
 
-def build_features(annotations, tokenizer, bert, batch_size=32):
-    """Return one (features, label ids, tokens, offsets) tuple per tweet, in order."""
-    order = sorted(range(len(annotations)), key=lambda i: len(annotations[i][0]))
-    examples = [None] * len(annotations)
-    for i in range(0, len(order), batch_size):
-        batch = order[i : i + batch_size]
-        encoded = encode([annotations[j][0] for j in batch], tokenizer, bert)
-        for j, (features, offsets) in zip(batch, encoded):
-            text, info = annotations[j]
-            tokens = tokenizer(text, truncation=True, max_length=len(offsets)).tokens()
-            labels = torch.tensor(iob_labels(offsets, info["entities"]))
-            examples[j] = (features.clone(), labels, tokens, offsets)
-    return examples
+def make_batches(annotations, batch_size):
+    """Shuffle, but group texts of similar length so batches need little padding."""
+    order = torch.randperm(len(annotations)).tolist()
+    pool = batch_size * 50
+    batches = []
+    for i in range(0, len(order), pool):
+        chunk = sorted(order[i : i + pool], key=lambda j: len(annotations[j][0]))
+        batches += [chunk[k : k + batch_size] for k in range(0, len(chunk), batch_size)]
+    return [[annotations[j] for j in batches[b]] for b in torch.randperm(len(batches))]
 
 
-def train_head(examples, epochs, batch_size=16, lr=5e-5, weight_decay=0.01, dropout=0.2):
-    torch.manual_seed(SEED)
-    head = new_head(examples[0][0].shape[1])
-    drop = nn.Dropout(dropout)
-    optimizer = torch.optim.AdamW(head.parameters(), lr=lr, weight_decay=weight_decay)
-    loss_function = nn.CrossEntropyLoss()
+def fine_tune(annotations, tokenizer, model, epochs, batch_size=16, lr=4e-5, head_lr=1e-3):
+    optimizer = torch.optim.AdamW(
+        [
+            {"params": model.bert.parameters(), "lr": lr},
+            {"params": model.classifier.parameters(), "lr": head_lr},
+        ],
+        weight_decay=0.01,
+    )
+    steps = epochs * -(-len(annotations) // batch_size)
+    scheduler = get_linear_schedule_with_warmup(optimizer, min(50, steps // 10), steps)
     for epoch in range(epochs):
-        losses = []
-        for batch in torch.randperm(len(examples)).split(batch_size):
-            features = torch.cat([examples[i][0] for i in batch])
-            labels = torch.cat([examples[i][1] for i in batch])
-            loss = loss_function(head(drop(features)), labels)
-            optimizer.zero_grad()
+        model.train()
+        batches = make_batches(annotations, batch_size)
+        total = 0
+        for i, batch in enumerate(batches, start=1):
+            inputs, offsets = tokenize([text for text, _ in batch], tokenizer)
+            labels = torch.full_like(inputs["input_ids"], -100)
+            for row, token_offsets, (_, spans) in zip(labels, offsets, batch):
+                row[: len(token_offsets)] = torch.tensor(iob_labels(token_offsets, spans))
+            loss = model(**inputs.to(model.device), labels=labels.to(model.device)).loss
             loss.backward()
+            clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
-            losses.append(loss.item())
-        print(f"Epoch {epoch + 1}/{epochs}, loss {sum(losses) / len(losses):.4f}", flush=True)
-    return head.eval()
+            scheduler.step()
+            optimizer.zero_grad()
+            total += loss.item()
+            if i % 50 == 0 or i == len(batches):
+                print(f"Epoch {epoch + 1}, batch {i}/{len(batches)}, loss {total / i:.4f}", flush=True)
+    return model.eval()
 
 
-@torch.inference_mode()
-def evaluate_tokens(head, examples):
-    """Per-token IOB scores, the notebook's validation report."""
-    true = torch.cat([e[1] for e in examples]).tolist()
-    predicted = torch.cat([head(e[0]).argmax(dim=-1) for e in examples]).tolist()
-    return report(true, predicted, list(range(len(LABELS))), LABELS)
+def entity_scores(true, predicted):
+    """Precision, recall and F1 for exact matches of (start, end, type) sets, one per text."""
+    scores = {}
+    for name in ENTITY_TYPES + ["all"]:
+        t = [{e for e in entities if name in ("all", e[2])} for entities in true]
+        p = [{e for e in entities if name in ("all", e[2])} for entities in predicted]
+        correct = sum(len(a & b) for a, b in zip(t, p))
+        support, found = sum(map(len, t)), sum(map(len, p))
+        scores[name] = {
+            "precision": correct / found if found else 0,
+            "recall": correct / support if support else 0,
+            "f1": 2 * correct / (support + found) if support + found else 0,
+            "support": support,
+        }
+    return scores
 
 
-@torch.inference_mode()
-def evaluate_words(head, examples, reconcile):
-    """Per-word entity type scores after merging word pieces, the notebook's test report.
+def evaluate(annotations, tokenizer, model, batch_size=32):
+    """Score exact entities, IOB tags per token, and entity types per word."""
+    predictions = []
+    for i in range(0, len(annotations), batch_size):
+        texts = [text for text, _ in annotations[i : i + batch_size]]
+        predictions += predict_labels(texts, tokenizer, model)
 
-    Unlike the notebook, [CLS] and [SEP] are left out, so 'O' support is smaller.
-    """
-    true, predicted = [], []
-    for features, labels, tokens, offsets in examples:
-        label_ids = head(features).argmax(dim=-1).tolist()
-        true += [w.entity_type for w in group_words(tokens, offsets, labels.tolist(), reconcile)]
-        predicted += [w.entity_type for w in group_words(tokens, offsets, label_ids, reconcile)]
+    true_entities, found_entities, true_tags, found_tags = [], [], [], []
+    words = {"majority": ([], []), "first_tag": ([], [])}
+    for (text, spans), (tokens, offsets, label_ids) in zip(annotations, predictions):
+        gold_ids = iob_labels(offsets, spans)
+        found = merge_entities(text, group_words(tokens, offsets, label_ids))
+        true_entities.append(set(spans))
+        found_entities.append({(e.start, e.end, e.entity_type) for e in found})
+        true_tags += gold_ids
+        found_tags += label_ids
+        for name, reconcile in (("majority", majority_vote), ("first_tag", first_tag)):
+            for collected, ids in zip(words[name], (gold_ids, label_ids)):
+                collected += [w.entity_type for w in group_words(tokens, offsets, ids, reconcile)]
+
     names = ["O"] + ENTITY_TYPES
-    return report(true, predicted, names, names)
+    return {
+        "entities": entity_scores(true_entities, found_entities),
+        "tokens": tag_report(true_tags, found_tags, list(range(len(LABELS))), LABELS),
+        "words_majority": tag_report(*words["majority"], names, names),
+        "words_first_tag": tag_report(*words["first_tag"], names, names),
+    }
 
 
-def report(true, predicted, labels, names):
-    kwargs = dict(labels=labels, target_names=names, zero_division=0)
-    print(classification_report(true, predicted, **kwargs))
-    return classification_report(true, predicted, output_dict=True, **kwargs)
+def tag_report(true, predicted, labels, names):
+    return classification_report(
+        true, predicted, labels=labels, target_names=names, zero_division=0, output_dict=True
+    )
+
+
+def print_summary(name, metrics):
+    print(f"\n{name}: exact entity matches")
+    for entity_type, s in metrics["entities"].items():
+        print(
+            f"{entity_type:>8}  precision {s['precision']:.2f}  recall {s['recall']:.2f}"
+            f"  F1 {s['f1']:.2f}  ({s['support']} entities)"
+        )
+    for level in ("tokens", "words_majority", "words_first_tag"):
+        r = metrics[level]
+        print(f"{level}: accuracy {r['accuracy']:.2f}, macro F1 {r['macro avg']['f1-score']:.2f}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--data", default="assignment5_data.json")
     parser.add_argument("--output", type=Path, default=Path("model"))
-    parser.add_argument("--epochs", type=int, default=30)
+    parser.add_argument("--epochs", type=int, default=2)
     args = parser.parse_args()
 
-    tokenizer, bert = load_bert()
-    bert.to("cuda" if torch.cuda.is_available() else "cpu")
+    torch.manual_seed(SEED)
     train, val, test = split_annotations(load_annotations(args.data))
-    print(f"{len(train)} training, {len(val)} validation, {len(test)} test tweets", flush=True)
+    print(f"{len(train)} training, {len(val)} validation, {len(test)} test texts", flush=True)
+    tokenizer, model = load_base()
+    model.to("cuda" if torch.cuda.is_available() else "cpu")
+    fine_tune(train, tokenizer, model, args.epochs)
+    save_trained(tokenizer, model, args.output)
 
-    head = train_head(build_features(train, tokenizer, bert), args.epochs)
-    args.output.mkdir(parents=True, exist_ok=True)
-    save_head(head, args.output / "head.safetensors")
-
-    print("\nValidation, per token")
-    metrics = {"validation_tokens": evaluate_tokens(head, build_features(val, tokenizer, bert))}
-    test_examples = build_features(test, tokenizer, bert)
-    print("\nTest, per word, majority voting")
-    metrics["test_words_majority"] = evaluate_words(head, test_examples, majority_vote)
-    print("\nTest, per word, first tag")
-    metrics["test_words_first_tag"] = evaluate_words(head, test_examples, first_tag)
+    metrics = {}
+    for name, annotations in (("validation", val), ("test", test)):
+        metrics[name] = evaluate(annotations, tokenizer, model)
+        print_summary(name.capitalize(), metrics[name])
     (args.output / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
 
 

@@ -1,6 +1,7 @@
-from ner.data import LABEL2ID, LABELS, iob_labels
+from ner.data import LABEL2ID, LABELS, iob_labels, trim_spans
 from ner.highlight import highlight
 from ner.predict import Entity, first_tag, group_words, majority_vote, merge_entities
+from train import entity_scores
 
 
 def ids(*labels):
@@ -15,6 +16,12 @@ def test_label_order_matches_notebook():
 def test_iob_labels():
     offsets = [(0, 0), (0, 3), (4, 10), (11, 15), (0, 0)]  # [CLS] Air France says [SEP]
     assert iob_labels(offsets, [(0, 10, "ORG")]) == ids("O", "B-ORG", "I-ORG", "O", "O")
+
+
+def test_trim_spans():
+    text = "in Paris , on Monday"
+    spans = [(2, 9, "GPE"), (8, 9, "ORG"), (14, 20, "DATE")]
+    assert trim_spans(text, spans) == [(3, 8, "GPE"), (14, 20, "DATE")]
 
 
 def test_reconcile_strategies():
@@ -56,3 +63,12 @@ def test_highlight_escapes_html_and_keeps_line_breaks():
     assert "<b>" not in html
     assert "&lt;b&gt;hi&lt;/b&gt;\n<mark" in html
     assert ">Paris<" in html
+
+
+def test_exact_match_scores():
+    true = [{(0, 5, "GPE"), (6, 12, "DATE")}, set()]
+    predicted = [{(0, 5, "GPE"), (6, 10, "DATE")}, {(0, 3, "ORG")}]
+    scores = entity_scores(true, predicted)
+    assert scores["GPE"]["f1"] == 1
+    assert scores["ORG"] == {"precision": 0, "recall": 0, "f1": 0, "support": 0}
+    assert scores["all"] == {"precision": 1 / 3, "recall": 1 / 2, "f1": 0.4, "support": 2}
