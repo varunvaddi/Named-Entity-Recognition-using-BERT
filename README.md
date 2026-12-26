@@ -1,11 +1,15 @@
 # Named-Entity-Recognition-on-X-Posts-Using-BERT-Transformer
 ### **Named Entity Recognition (NER) on X Posts Using BERT Transformer**
 
+**[Try the live app](https://ner-tweets-bert.streamlit.app/)**: paste a tweet and see its entities highlighted.
+
+![The app highlighting places, an organization and dates in a tweet](docs/app.png)
+
 **Project Overview:**
-This project involved applying Named Entity Recognition (NER) on a dataset of 11,090 manually tagged tweets, utilizing a BERT-based transformer model to identify and classify various types of entities in social media posts (specifically from X, formerly known as Twitter). The primary goal was to extract meaningful entities such as names, locations, dates, organizations, and monetary values, which can provide valuable insights for various applications like social media analysis, sentiment analysis, and information extraction.
+This project involved applying Named Entity Recognition (NER) on a dataset of 11,084 manually annotated texts, utilizing a BERT-based transformer model to identify and classify various types of entities in social media posts (specifically from X, formerly known as Twitter). The primary goal was to extract meaningful entities such as names, locations, dates, organizations, and monetary values, which can provide valuable insights for various applications like social media analysis, sentiment analysis, and information extraction.
 
 ### **Data and Entity Types:**
-The dataset comprised 11,090 tweets that were manually annotated with 7 distinct entity types:
+The dataset comprises 11,084 manually annotated texts, mostly news-style sentences, with 7 distinct entity types:
 
 1. **NORP (Nationalities, Religious and Political Groups)** – Identifies mentions of nationalities, religious groups, and political entities. For example, "American," "Muslim," "Republican."
 2. **PERSON** – Identifies individual or group names, including both public figures and anonymous individuals. For example, "Elon Musk," "the president."
@@ -18,7 +22,7 @@ The dataset comprised 11,090 tweets that were manually annotated with 7 distinct
 The entities mentioned above are vital for understanding the content of the tweets, allowing for deeper insights into public opinion, trends, and notable discussions on various topics.
 
 ### **Pre-processing the Data:**
-The initial phase of the project involved **data pre-processing**, where the manually tagged tweets were transformed into an appropriate format for training the NER model. The data was pre-processed into the **IOB format** (Inside, Outside, Beginning), a standard format used in sequence labeling tasks. In IOB tagging:
+The initial phase of the project involved **data pre-processing**, where the manually annotated texts were transformed into an appropriate format for training the NER model. The data was pre-processed into the **IOB format** (Inside, Outside, Beginning), a standard format used in sequence labeling tasks. In IOB tagging:
 - **B (Beginning)** marks the first token of an entity.
 - **I (Inside)** marks tokens that are part of an entity.
 - **O (Outside)** marks tokens that do not belong to any entity.
@@ -57,28 +61,42 @@ The project demonstrated the ability of the BERT model to successfully perform N
 
 This method can be applied in a variety of contexts such as sentiment analysis, trend monitoring, and social media analytics, where identifying and understanding key entities in user-generated content is essential. Further improvements can be made by refining the model with larger datasets, exploring additional entity types, and optimizing the pre-processing pipeline for specific social media content characteristics.
 
-### **Run the App:**
-Paste a tweet and see its entities highlighted, one color per entity type:
+### **Results:**
+An entity counts as correct only when its start, end and type all match the annotation. Scores are on the 2,217 held-out test texts.
 
+| Model | Precision | Recall | F1 |
+|---|---|---|---|
+| Original notebook (BERT frozen, only the last layer trained) | 0.66 | 0.68 | 0.67 |
+| **Current model (all of BERT fine-tuned)** | **0.72** | **0.77** | **0.74** |
+
+| Entity type | Precision | Recall | F1 |
+|---|---|---|---|
+| GPE | 0.81 | 0.87 | 0.84 |
+| DATE | 0.75 | 0.81 | 0.77 |
+| PERSON | 0.76 | 0.74 | 0.75 |
+| NORP | 0.72 | 0.79 | 0.75 |
+| MONEY | 0.72 | 0.67 | 0.70 |
+| ORG | 0.50 | 0.59 | 0.54 |
+| LOC | 0.28 | 0.27 | 0.28 |
+
+Accuracy per word is 0.95 with either inference strategy, but most words are not part of any entity, so exact matches say more about quality. All scores are in `model/metrics.json`.
+
+The training texts are mostly news-style sentences, so very casual tweets (all lowercase, slang) are harder for the model.
+
+### **Run the App Locally:**
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The first start downloads `bert-base-cased` from Hugging Face. The trained head is in `model/head.safetensors`.
+The first start downloads the model weights (215 MB) from this repository's `model-v1` release.
 
 ### **Retrain the Model:**
 ```bash
 python train.py
 ```
 
-This rewrites `model/head.safetensors` and `model/metrics.json`. BERT stays frozen, so its output is computed once per tweet and reused in every epoch. No GPU is needed.
-
-| Evaluation | Accuracy | Macro F1 |
-|---|---|---|
-| Validation, per token | 0.92 | 0.62 |
-| Test, per word, majority voting | 0.94 | 0.71 |
-| Test, per word, first tag | 0.94 | 0.71 |
+This writes the model and its scores to `model/`. It uses a GPU when there is one and takes about 15 minutes on a 4-core CPU. To publish new weights, attach `model/model.safetensors` to a new release and update `WEIGHTS_URL` and `WEIGHTS_SHA256` in `ner/model.py`.
 
 | File | Purpose |
 |---|---|

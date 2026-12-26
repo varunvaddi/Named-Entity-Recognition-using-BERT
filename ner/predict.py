@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from itertools import groupby
 
 from ner.data import LABELS
-from ner.model import encode
+from ner.model import predict_labels
 
 
 @dataclass
@@ -62,10 +62,8 @@ def merge_entities(text, words):
     return entities
 
 
-def find_entities(text, tokenizer, bert, head):
+def find_entities(text, tokenizer, model):
     if not text.strip():
         return []
-    features, offsets = encode([text], tokenizer, bert)[0]
-    label_ids = head(features).argmax(dim=-1).tolist()
-    tokens = tokenizer(text, truncation=True, max_length=len(offsets)).tokens()
+    tokens, offsets, label_ids = predict_labels([text], tokenizer, model)[0]
     return merge_entities(text, group_words(tokens, offsets, label_ids))

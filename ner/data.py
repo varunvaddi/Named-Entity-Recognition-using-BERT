@@ -1,4 +1,4 @@
-"""Load the annotated tweets and convert character spans to IOB token labels."""
+"""Load the annotated texts and convert character spans to IOB token labels."""
 import json
 
 from sklearn.model_selection import train_test_split
@@ -11,8 +11,24 @@ SEED = 21
 
 
 def load_annotations(path):
+    """Return (text, [(start, end, type), ...]) pairs with trimmed spans."""
     with open(path, encoding="utf-8") as f:
-        return json.load(f)["annotations"]
+        annotations = json.load(f)["annotations"]
+    return [(text, trim_spans(text, info["entities"])) for text, info in annotations]
+
+
+def trim_spans(text, spans):
+    """Drop spaces at the edges of annotated spans, and spans that are only spaces.
+
+    A leading space would otherwise make the entity's first token I- instead of B-.
+    """
+    trimmed = []
+    for start, end, entity_type in spans:
+        span = text[start:end]
+        if span.strip():
+            start += len(span) - len(span.lstrip())
+            trimmed.append((start, start + len(span.strip()), entity_type))
+    return trimmed
 
 
 def split_annotations(annotations):

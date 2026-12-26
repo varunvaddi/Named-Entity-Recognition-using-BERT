@@ -2,16 +2,13 @@
 
 streamlit run app.py
 """
-from pathlib import Path
-
 import streamlit as st
 
 from ner.data import MAX_LENGTH
 from ner.highlight import highlight, legend
-from ner.model import load_bert, load_head
+from ner.model import load_trained
 from ner.predict import find_entities
 
-HEAD_PATH = Path(__file__).parent / "model" / "head.safetensors"
 EXAMPLES = {
     "Politics": "President Barack Obama met German Chancellor Angela Merkel in Berlin on Tuesday.",
     "Travel": "Just landed in New York! Meeting with Google on Monday, then off to Paris in March.",
@@ -23,7 +20,7 @@ st.set_page_config(page_title="Tweet entity highlighter", page_icon="🔎")
 
 @st.cache_resource(show_spinner="Loading the model. The first start can take a minute.")
 def load_model():
-    return *load_bert(), load_head(HEAD_PATH)
+    return load_trained()
 
 
 def use_example(text):
@@ -41,8 +38,8 @@ tweet = st.text_area("Tweet", key="tweet", placeholder="Paste a tweet here", max
 st.button("Highlight entities", type="primary")
 
 if tweet.strip():
-    tokenizer, bert, head = load_model()
-    entities = find_entities(tweet, tokenizer, bert, head)
+    tokenizer, model = load_model()
+    entities = find_entities(tweet, tokenizer, model)
     with st.container(border=True):
         st.html(highlight(tweet, entities))
     if not entities:
@@ -52,6 +49,6 @@ if tweet.strip():
 
 st.html(legend())
 st.caption(
-    "BERT (bert-base-cased) with a sequence labeling head trained on 7,093 annotated tweets. "
+    "BERT (bert-base-cased) fine-tuned on 7,093 manually annotated texts. "
     "It makes mistakes, most often on locations and organizations."
 )
