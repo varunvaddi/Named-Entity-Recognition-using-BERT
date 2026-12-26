@@ -56,3 +56,33 @@ By testing both strategies, the project aimed to determine which method yields t
 The project demonstrated the ability of the BERT model to successfully perform Named Entity Recognition on tweets, which is crucial for extracting meaningful information from large volumes of social media content. By fine-tuning BERT and experimenting with different inference strategies, it was possible to enhance the accuracy of entity classification, ultimately contributing to better insights into public discussions and trends on platforms like X (formerly Twitter). 
 
 This method can be applied in a variety of contexts such as sentiment analysis, trend monitoring, and social media analytics, where identifying and understanding key entities in user-generated content is essential. Further improvements can be made by refining the model with larger datasets, exploring additional entity types, and optimizing the pre-processing pipeline for specific social media content characteristics.
+
+### **Run the App:**
+Paste a tweet and see its entities highlighted, one color per entity type:
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+The first start downloads `bert-base-cased` from Hugging Face. The trained head is in `model/head.safetensors`.
+
+### **Retrain the Model:**
+```bash
+python train.py
+```
+
+This rewrites `model/head.safetensors` and `model/metrics.json`. BERT stays frozen, so its output is computed once per tweet and reused in every epoch. No GPU is needed.
+
+| Evaluation | Accuracy | Macro F1 |
+|---|---|---|
+| Validation, per token | 0.92 | 0.62 |
+| Test, per word, majority voting | 0.94 | 0.71 |
+| Test, per word, first tag | 0.94 | 0.71 |
+
+| File | Purpose |
+|---|---|
+| `app.py` | Streamlit app |
+| `train.py` | Training and evaluation |
+| `ner/` | Data preparation, model, inference and highlighting |
+| `Vaddi_HW5.ipynb` | Original notebook with data exploration |
